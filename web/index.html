@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'">
+<title>HashVault Launchpad</title>
+<!-- client/src/journal.mjs imports node:fs for its Node-only file store; the browser gets empty stubs. -->
+<script type="importmap">{ "imports": { "node:fs": "./shims/node-fs.mjs", "node:fs/promises": "./shims/node-fs-promises.mjs" } }</script>
+<style>
+body{font:15px/1.45 system-ui,sans-serif;max-width:60rem;margin:1rem auto;padding:0 1rem;color:#111}
+fieldset{margin:1rem 0;border:1px solid #bbb;border-radius:6px}legend{font-weight:600}
+input{width:100%;box-sizing:border-box;margin:.15rem 0 .4rem;padding:.3rem;font:inherit}
+.warn{background:#fff3cd;border:1px solid #e0b000;padding:.5rem 1rem;border-radius:6px}
+pre{background:#f4f4f4;padding:.5rem;overflow:auto;white-space:pre-wrap;word-break:break-all}
+button{margin:.2rem .3rem .2rem 0}.err{color:#b00020}
+</style>
+</head>
+<body>
+<h1>HashVault Launchpad</h1>
+<div class="warn" id="notice"><strong>Experimental. Undeployed.</strong>
+  <ul>
+    <li>Experimental and undeployed: nothing here is audited or live on any network.</li>
+    <li>Your wallet only pays gas. It has no control over a vaulted token: only a one-time hash signature from your vault file moves it.</li>
+    <li>A backup of the vault file restored elsewhere can sign twice. Never use one vault in two places.</li>
+  </ul></div>
+
+<fieldset><legend>1. Settings and wallet</legend>
+  <label>Launchpad address <input id="launchpad" placeholder="0x… (empty: nothing is deployed)"></label>
+  <label>Chain id <input id="chainId" placeholder="e.g. 11155111"></label>
+  <label>Wallet (EIP-6963) <select id="wallets"></select></label>
+  <button id="connect">Connect wallet</button> <span id="account"></span>
+</fieldset>
+
+<fieldset><legend>2. Create a collection</legend>
+  <input id="c-name" placeholder="Name"><input id="c-symbol" placeholder="Symbol"><input id="c-uri" placeholder="Base URI (may be empty)">
+  <input id="c-max" placeholder="Max supply"><input id="c-price" placeholder="Mint price in wei"><input id="c-creator" placeholder="Creator address (empty: connected account)">
+  <button id="create">Create collection</button>
+</fieldset>
+
+<fieldset><legend>3. Collection and token</legend>
+  <input id="collection" placeholder="Collection address 0x…"><input id="tokenId" placeholder="Token id">
+  <input id="count" placeholder="Mint count (1-20)" value="1">
+  <button id="mint">Mint vaulted</button> <button id="state">Show vaulted state</button> <button id="withdraw">Withdraw proceeds</button>
+</fieldset>
+
+<fieldset><legend>4. Move a vaulted token</legend>
+  <button id="receive">Receive: show my new root for this token</button> <button id="rotate">Rotate to a new key</button>
+  <input id="recipientRoot" placeholder="Recipient's root 0x… (64 hex)"><button id="transfer">Transfer to recipient's root</button>
+  <input id="unvaultTo" placeholder="Unvault to address 0x…"><button id="unvault">Unvault</button>
+</fieldset>
+
+<fieldset><legend>5. Vault file</legend>
+  <p>Seed and journal are kept in this browser's localStorage. Clearing site data loses the seed.</p>
+  <button id="export">Export</button> <button id="forget">Forget vault file</button>
+  <input id="importFile" type="file" accept="application/json"> <label><input id="force" type="checkbox" style="width:auto"> force a stale file</label>
+  <button id="import">Import</button>
+</fieldset>
+<pre id="out"></pre>
+<script type="module" src="./main.mjs"></script>
+</body>
+</html>
