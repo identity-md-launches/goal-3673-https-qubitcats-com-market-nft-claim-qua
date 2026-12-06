@@ -70,6 +70,8 @@ interface IHashVault721 {
     error WrongPayment(uint256 expected, uint256 paid);
     /// @notice Minting `requested` more tokens would exceed `maxSupply`.
     error ExceedsMaxSupply(uint256 requested, uint256 remaining);
+    /// @notice `mintVaultedAt` expected to mint from `expected`, but the next token id is `next`.
+    error UnexpectedFirstToken(uint256 expected, uint256 next);
     /// @notice A root of zero was given.
     error ZeroRoot();
     /// @notice `root` was installed before in this collection.
@@ -112,6 +114,14 @@ interface IHashVault721 {
     /// @notice Mints one token per root straight into the vault for exactly `mintPrice` each.
     /// @return firstTokenId The id of the first token minted; ids are consecutive from 1.
     function mintVaulted(bytes32[] calldata roots) external payable returns (uint256 firstTokenId);
+    /// @notice As `mintVaulted`, but reverts unless the first token minted is `firstTokenId`.
+    /// @dev A root binds its tokenId through the context (docs/SPEC.md section 4); a root derived for
+    ///      id N and installed at id N+1 can never sign. Pass the id the roots were derived for, so a
+    ///      concurrent or front-running mint makes this call revert instead of freezing the tokens.
+    function mintVaultedAt(uint256 firstTokenId, bytes32[] calldata roots)
+        external
+        payable
+        returns (uint256 mintedFirstTokenId);
     /// @notice Pays the caller its credited balance.
     function withdraw() external returns (uint256 amount);
     /// @notice The balance `account` can withdraw.

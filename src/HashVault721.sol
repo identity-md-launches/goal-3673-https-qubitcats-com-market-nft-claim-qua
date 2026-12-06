@@ -69,6 +69,22 @@ contract HashVault721 is IERC721Metadata, IHashVault721 {
 
     /// @inheritdoc IHashVault721
     function mintVaulted(bytes32[] calldata roots) external payable returns (uint256 firstTokenId) {
+        return _mintVaulted(roots);
+    }
+
+    /// @inheritdoc IHashVault721
+    function mintVaultedAt(uint256 firstTokenId, bytes32[] calldata roots)
+        external
+        payable
+        returns (uint256 mintedFirstTokenId)
+    {
+        uint256 next = totalSupply + 1;
+        if (firstTokenId != next) revert UnexpectedFirstToken(firstTokenId, next);
+        return _mintVaulted(roots);
+    }
+
+    /// @dev Mints one vaulted token per root from id `totalSupply + 1`; credits the creator.
+    function _mintVaulted(bytes32[] calldata roots) private returns (uint256 firstTokenId) {
         uint256 n = roots.length;
         if (n == 0) revert EmptyMint();
         uint256 supply = totalSupply;
