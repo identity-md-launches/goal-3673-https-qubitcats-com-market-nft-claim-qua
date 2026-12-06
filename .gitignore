@@ -1,0 +1,15 @@
+# Foundry
+out/
+cache/
+broadcast/
+
+# Node
+node_modules/
+
+# Local secrets and journals
+.env
+.env.*
+*.journal.json
+
+# Editors / OS
+.DS_Store

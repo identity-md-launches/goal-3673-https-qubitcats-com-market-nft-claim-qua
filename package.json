@@ -1,0 +1,14 @@
+{
+  "name": "hashvault-launchpad",
+  "version": "0.1.0",
+  "description": "Open-source NFT launchpad whose tokens live in a Keccak-256 Winternitz one-time-signature vault",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test client/test/*.test.mjs"
+  }
+}
