@@ -5,7 +5,8 @@ import {
 } from "../../client/src/index.mjs";
 import {
   encodeCall, decodeUint, decodeAddress, decodeBool, decodeString, toQuantity, wordAt,
-  buildCreateCollection, buildMint, buildVaultTransfer, buildUnvault, buildWithdraw, CREATED_TOPIC,
+  buildCreateCollection, buildMintAt, buildVaultTransfer, buildUnvault, buildWithdraw, CREATED_TOPIC,
+  decodeUnexpectedFirstToken,
 } from "./evm.mjs";
 import { LocalStorageStore, VaultSlot } from "./store.mjs";
 import { withSigningLock, requireLocks } from "./locks.mjs";
@@ -16,6 +17,26 @@ export const NOTICE = [
   "The connected wallet only pays gas. It has no control over a vaulted token: only a one-time hash signature from your vault file moves it.",
   "A vault file backup restored elsewhere can sign twice. Never run two copies of one vault; a second signature from one key can leak enough to forge.",
 ];
+/**
+ * A guarded mint lost a race: another mint took the ids its roots were derived for, and the contract
+ * reverted with UnexpectedFirstToken. The mint price was not taken and no key signed anything; the
+ * next mint() reads totalSupply() again and derives roots for the new ids.
+ */
+export class MintRacedError extends Error {
+  constructor({ expected, next, count, mined = false, hash = null }) {
+    const last = expected + BigInt(count) - 1n;
+    const ids = count > 1 ? `#${expected}-#${last}` : `#${expected}`;
+    const nextText = next === null ? "" : ` (the next id is now #${next})`;
+    const charged = mined
+      ? "The mint price was not charged: the transaction reverted and only its gas was spent."
+      : "Nothing was charged: the mint was refused before it was sent.";
+    super(`Another mint landed first: token ${ids} is no longer next${nextText}. ${charged} ` +
+      `No key was spent: the roots made for ${ids} were never used or signed with. ` +
+      "Press Mint again: the next try derives roots for the new ids.");
+    this.code = "MintRaced"; this.expected = expected; this.next = next; this.mined = mined; this.hash = hash;
+    this.charged = false; this.keySpent = false;
+  }
+}
 const isAddr = (a) => /^0x[0-9a-fA-F]{40}$/.test(a ?? "");
 const isB32 = (a) => /^0x[0-9a-fA-F]{64}$/.test(a ?? "");
 const dec = (v) => (/^\d+$/.test(String(v)) ? BigInt(v) : (() => { throw new RangeError("not a number: " + v); })());
@@ -171,13 +192,31 @@ export class Controller {
     const first = info.totalSupply + 1n; // ids are consecutive from 1 (docs/SPEC.md, IHashVault721)
     const roots = [], ids = [];
     for (let k = 0n; k < BigInt(n); k++) { ids.push(first + k); roots.push((await this.newRoot(collection, first + k)).root); }
-    const { hash, receipt } = await this.send(buildMint(collection, roots, info.mintPrice));
+    // Guarded: the contract mints these roots at ids first.. only, or reverts with UnexpectedFirstToken.
+    let sent;
+    try {
+      sent = await this.send(buildMintAt(collection, first, roots, info.mintPrice));
+    } catch (e) {
+      throw (await this.mintRaced(e, collection, first, n)) ?? e;
+    }
+    const { hash, receipt } = sent;
     const checks = [];
     for (let k = 0; k < n; k++) {
       const onchain = wordAt(await this.call(collection, encodeCall("commitmentOf", ["uint256"], [ids[k]])), 0);
       checks.push(onchain.toLowerCase() === bytesToHex(commitment(await this.chainNow(), collection, ids[k], roots[k])));
     }
     return { hash, receipt, tokenIds: ids, roots, allMatch: checks.every(Boolean), checks };
+  }
+  /** MintRacedError if `e` is a guarded mint that lost its ids to another mint, else null. */
+  async mintRaced(e, collection, first, count) {
+    const r = decodeUnexpectedFirstToken(e);
+    if (r) return new MintRacedError({ expected: first, next: r.next, count, mined: e?.code === "TxReverted", hash: e?.hash ?? null });
+    if (e?.code !== "TxReverted") return null;
+    // Mined and reverted, receipt without revert data: it raced if the supply moved past the ids read.
+    let supply;
+    try { supply = decodeUint(await this.call(collection, encodeCall("totalSupply", [], []))); } catch { return null; }
+    if (supply + 1n === first) return null;
+    return new MintRacedError({ expected: first, next: supply + 1n, count, mined: true, hash: e.hash });
   }
   async chainNow() { return this.chainId ?? BigInt(await this.req("eth_chainId")); }
   async withdraw(collection) { return this.send(buildWithdraw(collection)); }

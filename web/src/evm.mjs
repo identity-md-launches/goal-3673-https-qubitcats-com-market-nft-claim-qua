@@ -61,10 +61,21 @@ export const buildCreateCollection = (launchpad, { name, symbol, baseURI, maxSup
   data: encodeCall("createCollection", ["string", "string", "string", "uint256", "uint256", "address"],
     [name, symbol, baseURI, maxSupply, mintPrice, creator]),
 });
-export const buildMint = (collection, roots, mintPrice) => ({
-  to: collection, value: toQuantity(BigInt(mintPrice) * BigInt(roots.length)),
-  data: encodeCall("mintVaulted", ["bytes32[]"], [roots]),
-});
+/**
+ * Guarded mint: mintVaultedAt(uint256 firstTokenId, bytes32[] roots). `firstTokenId` is the
+ * totalSupply() read plus 1, the first id the roots were derived for; the contract reverts with
+ * UnexpectedFirstToken (and charges nothing) if another mint took those ids first. The page builds
+ * no other mint call.
+ */
+export const buildMintAt = (collection, firstTokenId, roots, mintPrice) => {
+  const first = BigInt(firstTokenId);
+  if (first < 1n) throw new RangeError("firstTokenId starts at 1");
+  if (!roots.length) throw new RangeError("mint needs at least one root");
+  return {
+    to: collection, value: toQuantity(BigInt(mintPrice) * BigInt(roots.length)),
+    data: encodeCall("mintVaultedAt", ["uint256", "bytes32[]"], [first, roots]),
+  };
+};
 export const buildVaultTransfer = (collection, tokenId, newRoot, { rand, pkSeed, sig }) => ({
   to: collection, value: "0x0",
   data: encodeCall("vaultTransfer", ["uint256", "bytes32", "bytes32", "bytes32", "bytes32[67]"], [tokenId, newRoot, rand, pkSeed, sig]),
@@ -75,3 +86,34 @@ export const buildUnvault = (collection, tokenId, to, { rand, pkSeed, sig }) => 
 });
 export const buildWithdraw = (collection) => ({ to: collection, value: "0x0", data: encodeCall("withdraw", [], []) });
 export const CREATED_TOPIC = topic("CollectionCreated(address,address,uint256,string,string,string,uint256,uint256)");
+
+// ---- revert data of the guarded mint ----
+export const UNEXPECTED_FIRST_TOKEN = selector("UnexpectedFirstToken(uint256,uint256)");
+/** Hex strings an EIP-1193 / JSON-RPC error may carry as revert data, nested in wallet-specific ways. */
+export function revertDataOf(err, depth = 0, out = []) {
+  if (err === null || err === undefined || depth > 6) return out;
+  if (typeof err === "string") {
+    if (/^0x[0-9a-fA-F]*$/.test(err)) out.push(err.toLowerCase());
+    else for (const m of err.matchAll(/0x[0-9a-fA-F]{8,}/g)) out.push(m[0].toLowerCase());
+    return out;
+  }
+  if (typeof err !== "object") return out;
+  for (const k of ["data", "error", "cause", "info", "originalError", "body", "message"]) {
+    if (!(k in err)) continue;
+    let v = err[k];
+    if (k === "body" && typeof v === "string") { try { v = JSON.parse(v); } catch { /* not JSON */ } }
+    revertDataOf(v, depth + 1, out);
+  }
+  return out;
+}
+/** {expected, next} if the error is UnexpectedFirstToken(uint256 expected, uint256 next), else null. */
+export function decodeUnexpectedFirstToken(err) {
+  for (const d of revertDataOf(err)) {
+    const i = d.indexOf(UNEXPECTED_FIRST_TOKEN.slice(2));
+    if (i < 0) continue;
+    const args = d.slice(i + 8, i + 8 + 128);
+    if (args.length !== 128) continue;
+    return { expected: decodeUint("0x" + args, 0), next: decodeUint("0x" + args, 1) };
+  }
+  return null;
+}

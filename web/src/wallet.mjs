@@ -18,11 +18,15 @@ export async function connect(provider) {
   const chainId = BigInt(await provider.request({ method: "eth_chainId" }));
   return { account: accounts[0].toLowerCase(), chainId };
 }
+/** A transaction that was mined and reverted (it paid gas; its value was refunded). */
+export class TxRevertedError extends Error {
+  constructor(hash, receipt) { super("transaction reverted: " + hash); this.code = "TxReverted"; this.hash = hash; this.receipt = receipt; }
+}
 export async function waitReceipt(provider, hash, { tries = 120, delayMs = 2000 } = {}) {
   for (let i = 0; i < tries; i++) {
     const r = await provider.request({ method: "eth_getTransactionReceipt", params: [hash] });
     if (r) {
-      if (r.status === "0x0") throw new Error("transaction reverted: " + hash);
+      if (r.status === "0x0") throw new TxRevertedError(hash, r);
       return r;
     }
     await new Promise((res) => setTimeout(res, delayMs));
