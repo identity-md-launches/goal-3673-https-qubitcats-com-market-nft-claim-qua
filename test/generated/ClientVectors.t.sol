@@ -65,7 +65,9 @@ contract ClientVectorsTest is Test {
         bytes32[] memory roots = new bytes32[](2);
         roots[0] = ROOT_A1;
         roots[1] = ROOT_A2;
-        assertEq(col.mintVaulted(roots), 1, "first token id");
+        assertEq(col.mintVaultedAt(1, roots), 1, "first token id");
+        assertEq(col.commitmentOf(1), COMMIT_A1, "minted commitment 1");
+        assertEq(col.commitmentOf(2), COMMIT_A2, "minted commitment 2");
     }
 
     function _invalid(uint256 tokenId) internal {
@@ -100,12 +102,23 @@ contract ClientVectorsTest is Test {
         assertEq(col.commitmentFor(1, ROOT_A1), COMMIT_A1, "commitmentFor 1");
         assertEq(col.commitmentFor(2, ROOT_A2), COMMIT_A2, "commitmentFor 2");
         assertEq(col.commitmentFor(1, ROOT_B1), COMMIT_B1, "commitmentFor B1");
-        assertTrue(col.rootUsed(ROOT_A1) && col.rootUsed(ROOT_A2), "roots used");
     }
 
     function test_Views_DigestEqualsClient() public view {
         assertEq(col.vaultDigest(1, 1, ROOT_B1, T_RAND), T_DIGEST, "transfer digest");
         assertEq(col.vaultDigest(2, 2, _to(RECIPIENT), U_RAND), U_DIGEST, "unvault digest");
+    }
+
+    // ------------------------------------------------------------------ guarded mint
+
+    function test_Mint_RacedFirstIdReverts() public {
+        // The client's mint for ids 1.. reverts once tokens 1 and 2 exist; nothing is minted or paid.
+        bytes32[] memory roots = new bytes32[](1);
+        roots[0] = ROOT_B1_ALT;
+        vm.expectRevert(abi.encodeWithSelector(IHashVault721.UnexpectedFirstToken.selector, 1, 3));
+        col.mintVaultedAt(1, roots);
+        assertEq(col.totalSupply(), 2, "supply unchanged");
+        assertEq(col.commitmentOf(1), COMMIT_A1, "token 1 unchanged");
     }
 
     // ------------------------------------------------------------------ accepted

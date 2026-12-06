@@ -11,7 +11,7 @@ export const CLI = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".
 // Selectors taken from `forge inspect <contract> methodIdentifiers` on src/, not from the tool.
 export const SEL = {
   createCollection: "0x313d82cf", // createCollection(string,string,string,uint256,uint256,address)
-  mintVaulted: "0xf95c68db", // mintVaulted(bytes32[])
+  mintVaultedAt: "0x42677b34", // mintVaultedAt(uint256,bytes32[])
   vaultTransfer: "0xb4332d56", // vaultTransfer(uint256,bytes32,bytes32,bytes32,bytes32[67])
   unvault: "0x9af90c5a", // unvault(uint256,address,bytes32,bytes32,bytes32[67])
   commitmentOf: "0x640f47f7", // commitmentOf(uint256)
@@ -64,4 +64,17 @@ export function strTail(s) {
   const hex = Buffer.from(s, "utf8").toString("hex");
   const padded = hex.padEnd(Math.ceil(hex.length / 64) * 64, "0");
   return word(hex.length / 2) + padded;
+}
+
+/** Decodes mintVaultedAt(uint256,bytes32[]) calldata by hand: {selector, firstTokenId, roots}. */
+export function decodeMintAt(calldata) {
+  if (!/^0x[0-9a-f]*$/.test(calldata) || (calldata.length - 10) % 64 !== 0) throw new Error("bad calldata " + calldata);
+  const w = (i) => calldata.slice(10 + 64 * i, 10 + 64 * (i + 1));
+  const firstTokenId = BigInt("0x" + w(0));
+  const off = Number(BigInt("0x" + w(1))) / 32;
+  const n = Number(BigInt("0x" + w(off)));
+  const roots = [];
+  for (let k = 0; k < n; k++) roots.push("0x" + w(off + 1 + k));
+  if ((calldata.length - 10) / 64 !== off + 1 + n) throw new Error("trailing bytes in calldata");
+  return { selector: calldata.slice(0, 10), firstTokenId, roots };
 }

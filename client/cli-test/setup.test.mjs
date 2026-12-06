@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { commitment, deriveKey } from "../src/index.mjs";
-import { CHAIN, COLL, SEED_A, SEL, addrWord, b32, newVault, ok, run, strTail, tmpDir, word } from "./helpers.mjs";
+import { CHAIN, COLL, SEED_A, SEL, addrWord, b32, decodeMintAt, newVault, ok, run, strTail, tmpDir, word } from "./helpers.mjs";
 
 test("help prints every command", () => {
   const r = run("help");
@@ -74,23 +74,28 @@ test("create-collection refuses a zero creator, zero supply and missing name", (
   assert.match(nn.stderr, /--name is required/);
 });
 
-test("mint derives the next roots and prints mintVaulted calldata with the value", (t) => {
+test("mint derives the next roots and prints mintVaultedAt calldata with the first id and the value", (t) => {
   const f = newVault(t);
   const out = ok("mint", "--vault", f, "--collection", COLL, "--first-token-id", "5", "--count", "3", "--price-wei", "7");
   assert.equal(out.to, COLL);
-  assert.equal(out.function, "mintVaulted(bytes32[])");
+  assert.equal(out.function, "mintVaultedAt(uint256,bytes32[])");
+  assert.equal(out.selector, SEL.mintVaultedAt);
   assert.equal(out.value, "21");
   assert.equal(out.repeat, false);
   const roots = [5, 6, 7].map((id) => deriveKey(SEED_A, CHAIN, COLL, id, 0).root);
   const rootsHex = roots.map((r) => "0x" + Buffer.from(r).toString("hex"));
-  assert.deepEqual(out.args.roots, rootsHex);
+  assert.deepEqual(out.args, { firstTokenId: "5", roots: rootsHex });
   assert.deepEqual(out.tokens.map((x) => x.tokenId), ["5", "6", "7"]);
   out.tokens.forEach((tk, i) => {
     assert.equal(tk.keyIndex, "0");
     assert.equal(tk.commitment, "0x" + Buffer.from(commitment(CHAIN, COLL, 5 + i, roots[i])).toString("hex"));
   });
-  assert.equal(out.calldata, SEL.mintVaulted + word(32) + word(3) + rootsHex.map(b32).join(""));
+  assert.equal(out.calldata, SEL.mintVaultedAt + word(5) + word(64) + word(3) + rootsHex.map(b32).join(""));
+  assert.doesNotMatch(out.calldata, /^0xf95c68db/); // mintVaulted(bytes32[]) is never printed
+  const dec = decodeMintAt(out.calldata);
+  assert.deepEqual(dec, { selector: SEL.mintVaultedAt, firstTokenId: 5n, roots: rootsHex });
   assert.match(out.note, /totalSupply\(\) is 4/);
+  assert.match(out.note, /UnexpectedFirstToken/);
 
   // A repeat prints the same roots; overlapping known tokens are refused.
   const again = ok("mint", "--vault", f, "--collection", COLL, "--first-token-id", "5", "--count", "3", "--price-wei", "7");

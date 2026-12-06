@@ -31,11 +31,11 @@ import {
 export const VERSION = "1";
 const UINT256_MAX = (1n << 256n) - 1n;
 const ZERO32 = "0x" + "00".repeat(32);
-const BOOL_FLAGS = new Set(["json", "self", "force", "help"]);
+const BOOL_FLAGS = new Set(["json", "self", "force", "help", "reallocate"]);
 
 export const FUNCTIONS = {
   createCollection: "createCollection(string,string,string,uint256,uint256,address)",
-  mintVaulted: "mintVaulted(bytes32[])",
+  mintVaultedAt: "mintVaultedAt(uint256,bytes32[])",
   vaultTransfer: "vaultTransfer(uint256,bytes32,bytes32,bytes32,bytes32[67])",
   unvault: "unvault(uint256,address,bytes32,bytes32,bytes32[67])",
   commitmentOf: "commitmentOf(uint256)",
@@ -336,37 +336,57 @@ async function cmdMint(opts, io) {
   const ids = [];
   for (let k = 0n; k < count; k++) ids.push(first + k);
   const known = ids.map((id) => tokenRecords(state, chainId, collection, id));
+  // A token with a spent key was minted and signed for: it can never be part of a new mint.
+  const signed = ids.filter((_, i) => known[i].some((r) => r.status !== "fresh"));
+  if (signed.length)
+    throw new CliError(
+      "TokenKnown",
+      `this vault already signed with a key of token(s) ${signed.join(", ")} of ${collection}; those tokens exist: read totalSupply() again and pass totalSupply + 1 as --first-token-id`,
+    );
   let tokens;
   let repeat = false;
-  if (known.every((r) => r.length === 1 && r[0].status === "fresh")) {
-    // Identical repeat of a mint whose transaction may not have landed: the same roots again.
+  const superseded = [];
+  if (!opts.reallocate && known.every((r) => r.length > 0)) {
+    // Identical repeat of a mint whose transaction may not have landed: the newest (fresh) roots again.
     repeat = true;
-    tokens = known.map((r, i) => ({ tokenId: String(ids[i]), keyIndex: r[0].keyIndex, root: r[0].root, commitment: r[0].commitment }));
+    tokens = known.map((r, i) => {
+      const k = r[r.length - 1];
+      return { tokenId: String(ids[i]), keyIndex: k.keyIndex, root: k.root, commitment: k.commitment };
+    });
   } else {
     const clash = ids.filter((_, i) => known[i].length > 0);
-    if (clash.length)
+    if (clash.length && !opts.reallocate)
       throw new CliError(
         "TokenKnown",
-        `this vault already holds keys for token(s) ${clash.join(", ")} of ${collection}; read totalSupply() again and pass totalSupply + 1 as --first-token-id`,
+        `this vault already holds fresh keys for token(s) ${clash.join(", ")} of ${collection} from an earlier mint; ` +
+          "if that mint reverted with UnexpectedFirstToken, read totalSupply() and run mint again with --first-token-id totalSupply + 1 --reallocate",
       );
+    // --reallocate: the earlier mint of these ids reverted. Its fresh keys were never signed with; they stay in
+    // the journal (forget --root releases them) and each id gets the next, never-used key index of its context.
+    for (let i = 0; i < ids.length; i++)
+      for (const r of known[i]) superseded.push({ tokenId: String(ids[i]), keyIndex: r.keyIndex, root: r.root, commitment: r.commitment });
     tokens = [];
     for (const id of ids) tokens.push({ tokenId: String(id), ...(await allocateKey(v, collection, id)) });
     await persistVault(v);
   }
   const roots = tokens.map((t) => t.root);
-  return {
+  const out = {
     command: "mint",
     chainId,
     to: collection,
-    function: FUNCTIONS.mintVaulted,
-    selector: selector(FUNCTIONS.mintVaulted),
-    args: { roots },
+    function: FUNCTIONS.mintVaultedAt,
+    selector: selector(FUNCTIONS.mintVaultedAt),
+    args: { firstTokenId: String(first), roots },
     value: String(price * count),
-    calldata: encodeCall(FUNCTIONS.mintVaulted, [roots]),
+    calldata: encodeCall(FUNCTIONS.mintVaultedAt, [first, roots]),
     tokens,
     repeat,
-    note: `the roots are bound to token ids ${ids[0]}..${ids[ids.length - 1]}: send only while totalSupply() is ${first - 1n}; if another mint lands first the transaction mints other ids and those tokens cannot be signed for`,
   };
+  if (superseded.length) out.superseded = superseded;
+  out.note =
+    `the roots are bound to token ids ${ids[0]}..${ids[ids.length - 1]}; the call reverts with UnexpectedFirstToken unless totalSupply() is ${first - 1n} when it runs. ` +
+    "After such a revert read totalSupply() and run mint again with --first-token-id totalSupply + 1 (add --reallocate if the new range overlaps this one)";
+  return out;
 }
 
 async function cmdReceive(opts, io) {
@@ -594,8 +614,9 @@ Send the calldata from any wallet; the wallet only pays gas.
   init --vault F --chain-id N [--seed 0x..32 bytes]      new vault file with a random seed
   create-collection --launchpad A --name S --symbol S [--base-uri S]
                     --max-supply N --price-wei N --creator A
-  mint --vault F --collection A --first-token-id N [--count K] --price-wei N
-                                                       N must be totalSupply()+1
+  mint --vault F --collection A --first-token-id N [--count K] --price-wei N [--reallocate]
+                                                       mintVaultedAt(N, roots); N must be totalSupply()+1;
+                                                       --reallocate: new keys after an UnexpectedFirstToken revert
   receive --vault F --collection A --token-id N          fresh root to hand to a sender
   transfer --vault F --collection A --token-id N --commitment C (--to-root R | --self)
   unvault --vault F --collection A --token-id N --commitment C --to A

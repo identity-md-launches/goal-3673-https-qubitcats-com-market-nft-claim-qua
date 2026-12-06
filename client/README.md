@@ -62,17 +62,28 @@ No vault needed. Prints the call `createCollection(string,string,string,uint256,
 launchpad, value `0`. Refuses a zero creator (`ZeroCreator`), zero max supply, empty name or symbol.
 The new collection's address is in the `CollectionCreated` event of the receipt.
 
-#### `mint --vault F --collection A --first-token-id N [--count K] --price-wei P`
+#### `mint --vault F --collection A --first-token-id N [--count K] --price-wei P [--reallocate]`
 Allocates the next key of each token `N .. N+K-1` (journal `allocate` + `register`, SPEC 12) and prints
-`mintVaulted(bytes32[])` with `args.roots`, `value = P × K`, and `tokens` (`tokenId`, `keyIndex`,
-`root`, `commitment`). `N` must be the collection's `totalSupply() + 1` and `P` its `mintPrice()`.
+the guarded mint `mintVaultedAt(uint256,bytes32[])` (selector `0x42677b34`) with
+`args.firstTokenId = N`, `args.roots`, `value = P × K`, and `tokens` (`tokenId`, `keyIndex`, `root`,
+`commitment`). `N` must be the collection's `totalSupply() + 1` and `P` its `mintPrice()`. The tool
+never prints the unguarded `mintVaulted(bytes32[])`.
 Running the same mint again prints the same roots (`repeat: true`); a range that overlaps tokens the
-vault already holds keys for is refused (`TokenKnown`).
+vault already holds keys for is refused (`TokenKnown`), and a range containing a token whose key this
+vault has signed with is always refused.
 
-> **Mint race.** A root is bound to its token id (the WOTS context of SPEC 4). `mintVaulted` takes no
-> expected first id, so if another mint lands between reading `totalSupply()` and yours, your
-> transaction mints other ids and those tokens cannot be signed for by anyone. Send the mint right
-> after reading `totalSupply()`, and prefer small counts on busy collections. See "Deviations" below.
+> **Mint race.** A root is bound to its token id (the WOTS context of SPEC 4). `mintVaultedAt` checks
+> that the next token id is `N`; if another mint lands between reading `totalSupply()` and yours, the
+> call reverts with `UnexpectedFirstToken(N, next)`: nothing is minted and nothing is paid. To go on,
+> run `mint` again with `--first-token-id next` (`totalSupply() + 1`). If the new range overlaps the
+> reverted one, add `--reallocate`: every id in the range gets the next key index of its context
+> (never one handed out before), so the new calldata carries roots that never appeared in the
+> reverted transaction. The reverted mint's keys were never signed with; they stay in the journal as
+> fresh keys and are listed under `superseded` (release them with `forget --root R` once you are sure
+> that mint did not land). `--reallocate` refuses tokens with a spent key, so no spent key is ever
+> handed out or signed with again. Example: a mint of 1..3 reverts with `UnexpectedFirstToken(1, 2)`;
+> `mint --first-token-id 2 --count 3 --reallocate` prints ids 2, 3 at key index 1 and id 4 at key
+> index 0.
 
 #### `receive --vault F --collection A --token-id N`
 Allocates a fresh key for that token and prints its `root` (and the `commitment` it will have). Hand
@@ -147,11 +158,14 @@ with synthetic seeds. The tests compare calldata with encodings built by hand in
 selectors taken from `forge inspect` of `src/`, check each signature against the commitment with the
 client's contract mirror (SPEC 10), and cover every refusal above and the forget-then-import sequence.
 A golden test pins the calldata of a whole flow (create, mint 2, self-transfer, transfer to another
-vault, two unvaults) that the contracts accepted in a forge run.
+vault, two unvaults) that the contracts accepted in a forge run. `mint-race.test.mjs` decodes the
+printed `mintVaultedAt` calldata back to the first token id and the roots, and repeats a raced mint
+from the new first id with `--reallocate`.
 
 ### Deviations from docs/SPEC.md
 
 None in any encoding: the tool uses the client/src implementation of sections 4–13 unchanged.
 Additions outside the SPEC: the vault file's revision check against the journal (`JournalStale`), the
-export bundle format, and `mint`'s idempotent repeat. The mint race above is a property of the
-contract interface (`mintVaulted(bytes32[])` has no expected first token id), not of the tool.
+export bundle format, `mint`'s idempotent repeat and `mint --reallocate`. The tool uses only the
+guarded `mintVaultedAt(uint256,bytes32[])`, so a raced mint reverts instead of minting tokens nobody
+can sign for.

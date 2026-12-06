@@ -138,7 +138,7 @@ test("golden flow: calldata equals the bytes HashVault721 and HashVaultLaunchpad
   assert.equal(rb.root, "0xa594cdc93c961971ea1b82aaefdba9065eeeb0f984a285681cffaf7eb096a177");
   assert.deepEqual([cc, m, t1, t2, u1, u2].map((x) => sha(x.calldata)), [
     "f8c97b2d22fa76a25b6249fa27e46f34e8e58d9e5817640425cdfe4ac7042a38",
-    "39a97ba61f2f45a0d200f4238556a29b5e2b4e949749c8f15d25addaaa87024e",
+    "cc1826e7869f954883d6f6d7a37dfbbdba98e4dd4d596c639bb1b8aa45097149",
     "b0fbe01995ed409fbedf00d8a13eed17ec44a894941b6b236b771c7966acc9de",
     "42faede412047833a2aafbc666476a2903bca77716c913a1a811a766a6320fad",
     "77ec949cbf7830592734de5c0323b2404b64b8fe6b589cb271083d8bc314badf",
