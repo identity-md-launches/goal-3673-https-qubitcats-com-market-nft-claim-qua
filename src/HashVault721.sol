@@ -10,8 +10,9 @@ import {IERC165, IERC721, IERC721Metadata, IERC721Receiver, IHashVault721} from 
 ///         Winternitz one-time signature checked on chain with Keccak-256 (docs/SPEC.md sections 8-11).
 ///         A released token is an ordinary ERC-721 token until its owner vaults it again.
 /// @dev No owner, upgrade, pause, delegatecall or selfdestruct. Proceeds are credited to `creator` and paid
-///      by pull to `msg.sender` only. Every root installed is recorded and never accepted again, so every
-///      commitment the collection stores is new.
+///      by pull to `msg.sender` only. Every commitment installed is recorded and never accepted again: a
+///      commitment binds the chain, this collection, the token id and the root, so no root is installed twice
+///      on one token, while a root installed on one token does not block another (docs/SPEC.md section 11).
 contract HashVault721 is IERC721Metadata, IHashVault721 {
     /// @notice Collection name.
     string public name;
@@ -35,8 +36,8 @@ contract HashVault721 is IERC721Metadata, IHashVault721 {
     mapping(address => uint256) private _balances;
     mapping(uint256 => address) private _tokenApprovals;
     mapping(address => mapping(address => bool)) private _operatorApprovals;
-    /// @dev Every root ever installed in this collection.
-    mapping(bytes32 => bool) private _rootUsed;
+    /// @dev Every commitment ever installed in this collection.
+    mapping(bytes32 => bool) private _commitmentUsed;
     /// @dev Withdrawable balances.
     mapping(address => uint256) private _credited;
 
@@ -66,11 +67,6 @@ contract HashVault721 is IERC721Metadata, IHashVault721 {
     }
 
     // ================================================================== mint and proceeds
-
-    /// @inheritdoc IHashVault721
-    function mintVaulted(bytes32[] calldata roots) external payable returns (uint256 firstTokenId) {
-        return _mintVaulted(roots);
-    }
 
     /// @inheritdoc IHashVault721
     function mintVaultedAt(uint256 firstTokenId, bytes32[] calldata roots)
@@ -179,8 +175,8 @@ contract HashVault721 is IERC721Metadata, IHashVault721 {
     }
 
     /// @inheritdoc IHashVault721
-    function rootUsed(bytes32 root) external view returns (bool) {
-        return _rootUsed[root];
+    function commitmentUsed(bytes32 commitment) external view returns (bool) {
+        return _commitmentUsed[commitment];
     }
 
     /// @inheritdoc IHashVault721
@@ -278,12 +274,14 @@ contract HashVault721 is IERC721Metadata, IHashVault721 {
 
     // ================================================================== internal
 
-    /// @dev Records `root` as used and stores its commitment for `tokenId`.
+    /// @dev Stores the commitment of `root` for `tokenId` and records it as used. The commitment binds the
+    ///      chain, this collection, `tokenId` and `root`, so the rule is per token: a root installed on
+    ///      `tokenId` before is refused, and a root installed on another token is not.
     function _install(uint256 tokenId, bytes32 root) private returns (bytes32 c) {
         if (root == bytes32(0)) revert ZeroRoot();
-        if (_rootUsed[root]) revert RootAlreadyUsed(root);
-        _rootUsed[root] = true;
         c = WotsLib.commitment(block.chainid, address(this), tokenId, root);
+        if (_commitmentUsed[c]) revert RootAlreadyUsed(root);
+        _commitmentUsed[c] = true;
         _commitments[tokenId] = c;
     }
 

@@ -56,17 +56,22 @@ contract VaultInvariantsTest is Test {
         }
     }
 
-    /// P2: no root and no commitment is installed twice, and every installed root stays used.
+    /// P2: no commitment is installed twice, so no root is installed twice on one token; every installed
+    ///     commitment binds its token and root and stays used. A root may recur on another token.
     /// forge-config: default.invariant.runs = 64
     /// forge-config: default.invariant.depth = 40
     function invariant_noRootOrCommitmentTwice() public view {
         uint256 n = handler.installedCount();
         for (uint256 a = 0; a < n; ++a) {
+            uint256 ta = handler.installedTokenIds(a);
             bytes32 ra = handler.installedRoots(a);
             bytes32 ca = handler.installedCommitments(a);
-            assertTrue(col.rootUsed(ra), "root forgotten");
+            assertEq(ca, col.commitmentFor(ta, ra), "commitment binds token and root");
+            assertTrue(col.commitmentUsed(ca), "commitment forgotten");
             for (uint256 b = a + 1; b < n; ++b) {
-                assertNotEq(ra, handler.installedRoots(b), "root installed twice");
+                if (ta == handler.installedTokenIds(b)) {
+                    assertNotEq(ra, handler.installedRoots(b), "root installed twice on one token");
+                }
                 assertNotEq(ca, handler.installedCommitments(b), "commitment installed twice");
             }
         }

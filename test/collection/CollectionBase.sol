@@ -89,8 +89,10 @@ abstract contract CollectionBase is Test {
 
     /// @dev Mints the next token of `c` under `k.root` (k must be derived for that tokenId).
     function _mint(HashVault721 c, WotsSigner.Key memory k) internal returns (uint256 id) {
+        uint256 next = c.totalSupply() + 1;
+        uint256 price = c.mintPrice();
         vm.prank(payer);
-        id = c.mintVaulted{value: c.mintPrice()}(_roots1(k.root));
+        id = c.mintVaultedAt{value: price}(next, _roots1(k.root));
     }
 
     /// @dev Mints token `totalSupply + 1` of `col` under `seed`'s key 0 and returns id and key.

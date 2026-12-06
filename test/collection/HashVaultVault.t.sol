@@ -76,7 +76,8 @@ contract HashVaultVaultTest is CollectionBase {
         assertEq(col.commitmentOf(id), newC, "new commitment");
         assertTrue(col.isVaulted(id), "still vaulted");
         assertEq(col.ownerOf(id), address(col), "still collection");
-        assertTrue(col.rootUsed(kb.root), "new root used");
+        assertTrue(col.commitmentUsed(newC), "new commitment used");
+        assertTrue(col.commitmentUsed(oldC), "old commitment stays used");
         assertEq(col.balanceOf(address(col)), 1, "vault balance");
         assertEq(col.balanceOf(bob), 0, "sender gains nothing");
     }
@@ -129,13 +130,16 @@ contract HashVaultVaultTest is CollectionBase {
         col.vaultTransfer(id, k.root, rand, k.pkSeed, sig);
     }
 
-    function test_RevertTransferToRootOfAnotherToken() public {
+    /// Per-commitment rule: the root of another token is accepted here, bound to this token, and leaves
+    /// the other token's commitment unchanged.
+    function test_TransferToRootOfAnotherTokenAccepted() public {
         (uint256 id2, WotsSigner.Key memory k2) = _mintFresh(BOB_SEED);
         assertEq(id2, 2, "id2");
         WotsSigner.Key memory k = _k0();
-        (bytes32 rand, bytes32[67] memory sig) = _sign(col, k, id, WotsLib.ACTION_TRANSFER, k2.root);
-        vm.expectRevert(abi.encodeWithSelector(IHashVault721.RootAlreadyUsed.selector, k2.root));
-        col.vaultTransfer(id, k2.root, rand, k.pkSeed, sig);
+        _transfer(id, k, k2.root);
+        assertEq(col.commitmentOf(id), col.commitmentFor(id, k2.root), "bound to this token");
+        assertEq(col.commitmentOf(id2), col.commitmentFor(id2, k2.root), "other token unchanged");
+        assertNotEq(col.commitmentOf(id), col.commitmentOf(id2), "distinct commitments");
     }
 
     function test_RevertTransferToPreviouslyRetiredRoot() public {
@@ -175,7 +179,7 @@ contract HashVaultVaultTest is CollectionBase {
         assertEq(col.commitmentOf(id), bytes32(0), "commitment cleared");
         assertEq(col.balanceOf(alice), 1, "alice balance");
         assertEq(col.balanceOf(address(col)), 0, "vault balance");
-        assertTrue(col.rootUsed(k.root), "old root stays used");
+        assertTrue(col.commitmentUsed(oldC), "old commitment stays used");
         vm.expectRevert(abi.encodeWithSelector(IHashVault721.NotVaulted.selector, id));
         col.unvault(id, alice, rand, k.pkSeed, sig);
         vm.expectRevert(abi.encodeWithSelector(IHashVault721.NotVaulted.selector, id));
@@ -498,7 +502,7 @@ contract HashVaultVaultTest is CollectionBase {
         }
         col.vaultTransfer(id, newRoot, rand, k.pkSeed, sig);
         assertEq(col.commitmentOf(id), col.commitmentFor(id, newRoot), "rekeyed");
-        assertTrue(col.rootUsed(newRoot), "used");
+        assertTrue(col.commitmentUsed(col.commitmentFor(id, newRoot)), "used");
     }
 
     /// @dev Fuzz: any recipient other than zero and the collection receives exactly what was signed.
@@ -555,7 +559,11 @@ contract HashVaultVaultTest is CollectionBase {
         assertEq(col.ownerOf(id), carol, "carol");
         assertEq(col.balanceOf(carol), 1, "carol bal");
         assertEq(col.balanceOf(address(col)), 0, "vault empty");
-        assertTrue(col.rootUsed(a0.root) && col.rootUsed(a1.root) && col.rootUsed(b0.root) && col.rootUsed(a2.root));
+        assertTrue(
+            col.commitmentUsed(col.commitmentFor(id, a0.root)) && col.commitmentUsed(col.commitmentFor(id, a1.root))
+                && col.commitmentUsed(col.commitmentFor(id, b0.root))
+                && col.commitmentUsed(col.commitmentFor(id, a2.root))
+        );
     }
 
     function test_VerificationGas() public {

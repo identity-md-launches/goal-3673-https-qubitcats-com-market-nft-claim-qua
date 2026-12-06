@@ -59,7 +59,8 @@ contract HashVault721MintTest is CollectionBase {
         assertTrue(col.isVaulted(1), "vaulted");
         assertEq(col.commitmentOf(1), c, "commitment");
         assertEq(c, WotsLib.commitment(block.chainid, address(col), 1, k.root), "commitment encoding");
-        assertTrue(col.rootUsed(k.root), "root used");
+        assertTrue(col.commitmentUsed(c), "commitment used");
+        assertFalse(col.commitmentUsed(col.commitmentFor(2, k.root)), "root not used on token 2");
         assertEq(col.getApproved(1), address(0), "no approval");
         assertEq(col.credited(creatorAddr), PRICE, "credited");
         assertEq(address(col).balance, PRICE, "held");
@@ -72,10 +73,10 @@ contract HashVault721MintTest is CollectionBase {
         roots[1] = keccak256("r1");
         roots[2] = keccak256("r2");
         vm.prank(payer);
-        uint256 first = col.mintVaulted{value: 3 * PRICE}(roots);
+        uint256 first = col.mintVaultedAt{value: 3 * PRICE}(1, roots);
         assertEq(first, 1, "first");
         vm.prank(payer);
-        uint256 second = col.mintVaulted{value: PRICE}(_roots1(keccak256("r3")));
+        uint256 second = col.mintVaultedAt{value: PRICE}(4, _roots1(keccak256("r3")));
         assertEq(second, 4, "second");
         for (uint256 i = 0; i < 3; ++i) {
             assertEq(col.commitmentOf(i + 1), col.commitmentFor(i + 1, roots[i]), "per-token commitment");
@@ -91,11 +92,11 @@ contract HashVault721MintTest is CollectionBase {
             roots[i] = keccak256(abi.encode("max", i));
         }
         vm.prank(payer);
-        col.mintVaulted{value: MAX * PRICE}(roots);
+        col.mintVaultedAt{value: MAX * PRICE}(1, roots);
         assertEq(col.totalSupply(), MAX, "full");
         vm.prank(payer);
         vm.expectRevert(abi.encodeWithSelector(IHashVault721.ExceedsMaxSupply.selector, 1, 0));
-        col.mintVaulted{value: PRICE}(_roots1(keccak256("one more")));
+        col.mintVaultedAt{value: PRICE}(MAX + 1, _roots1(keccak256("one more")));
     }
 
     function test_RevertMintBatchOverSupply() public {
@@ -105,64 +106,90 @@ contract HashVault721MintTest is CollectionBase {
         }
         vm.prank(payer);
         vm.expectRevert(abi.encodeWithSelector(IHashVault721.ExceedsMaxSupply.selector, MAX + 1, MAX));
-        col.mintVaulted{value: (MAX + 1) * PRICE}(roots);
+        col.mintVaultedAt{value: (MAX + 1) * PRICE}(1, roots);
     }
 
     function test_RevertMintEmpty() public {
         vm.prank(payer);
         vm.expectRevert(IHashVault721.EmptyMint.selector);
-        col.mintVaulted(new bytes32[](0));
+        col.mintVaultedAt(1, new bytes32[](0));
     }
 
     function test_RevertMintUnderpay() public {
         vm.prank(payer);
         vm.expectRevert(abi.encodeWithSelector(IHashVault721.WrongPayment.selector, PRICE, PRICE - 1));
-        col.mintVaulted{value: PRICE - 1}(_roots1(keccak256("a")));
+        col.mintVaultedAt{value: PRICE - 1}(1, _roots1(keccak256("a")));
     }
 
     function test_RevertMintOverpay() public {
         vm.prank(payer);
         vm.expectRevert(abi.encodeWithSelector(IHashVault721.WrongPayment.selector, PRICE, PRICE + 1));
-        col.mintVaulted{value: PRICE + 1}(_roots1(keccak256("a")));
+        col.mintVaultedAt{value: PRICE + 1}(1, _roots1(keccak256("a")));
     }
 
     function test_RevertMintZeroRoot() public {
         vm.prank(payer);
         vm.expectRevert(IHashVault721.ZeroRoot.selector);
-        col.mintVaulted{value: PRICE}(_roots1(bytes32(0)));
+        col.mintVaultedAt{value: PRICE}(1, _roots1(bytes32(0)));
     }
 
-    function test_RevertMintRootReusedAcrossMints() public {
+    /// A root installed on one token does not block another (per-commitment rule, SPEC section 11.7):
+    /// the two commitments differ because each binds its token id.
+    function test_MintRootOfAnotherTokenAccepted() public {
         bytes32 r = keccak256("reused");
         vm.prank(payer);
-        col.mintVaulted{value: PRICE}(_roots1(r));
+        col.mintVaultedAt{value: PRICE}(1, _roots1(r));
         vm.prank(payer);
-        vm.expectRevert(abi.encodeWithSelector(IHashVault721.RootAlreadyUsed.selector, r));
-        col.mintVaulted{value: PRICE}(_roots1(r));
+        assertEq(col.mintVaultedAt{value: PRICE}(2, _roots1(r)), 2, "second token");
+        assertEq(col.commitmentOf(2), col.commitmentFor(2, r), "bound to token 2");
+        assertNotEq(col.commitmentOf(1), col.commitmentOf(2), "distinct commitments");
+        assertTrue(col.commitmentUsed(col.commitmentOf(1)) && col.commitmentUsed(col.commitmentOf(2)), "both used");
     }
 
-    function test_RevertMintRootRepeatedInBatch() public {
+    function test_MintRootRepeatedInBatchBindsEachToken() public {
         bytes32 r = keccak256("dup");
         bytes32[] memory roots = new bytes32[](2);
         roots[0] = r;
         roots[1] = r;
         vm.prank(payer);
-        vm.expectRevert(abi.encodeWithSelector(IHashVault721.RootAlreadyUsed.selector, r));
-        col.mintVaulted{value: 2 * PRICE}(roots);
+        col.mintVaultedAt{value: 2 * PRICE}(1, roots);
+        assertEq(col.commitmentOf(1), col.commitmentFor(1, r), "token 1");
+        assertEq(col.commitmentOf(2), col.commitmentFor(2, r), "token 2");
+    }
+
+    /// F-1: the unguarded `mintVaulted(bytes32[])` (selector 0xf95c68db) is gone; the collection has no
+    /// fallback, so a call to it reverts and charges nothing.
+    function test_UnguardedMintRemoved() public {
+        vm.prank(payer);
+        (bool ok,) =
+            address(col).call{value: PRICE}(abi.encodeWithSignature("mintVaulted(bytes32[])", _roots1(keccak256("u"))));
+        assertFalse(ok, "unguarded mint");
+        assertEq(bytes4(keccak256("mintVaulted(bytes32[])")), bytes4(0xf95c68db), "selector");
+        assertEq(col.totalSupply(), 0, "nothing minted");
+        assertEq(col.credited(creatorAddr), 0, "nothing charged");
+    }
+
+    function test_RevertMintUnexpectedFirstToken() public {
+        vm.prank(payer);
+        vm.expectRevert(abi.encodeWithSelector(IHashVault721.UnexpectedFirstToken.selector, 2, 1));
+        col.mintVaultedAt{value: PRICE}(2, _roots1(keccak256("a")));
+        vm.prank(payer);
+        vm.expectRevert(abi.encodeWithSelector(IHashVault721.UnexpectedFirstToken.selector, 0, 1));
+        col.mintVaultedAt{value: PRICE}(0, _roots1(keccak256("a")));
     }
 
     function test_FreeMintCreditsNothing() public {
         HashVault721 free = new HashVault721("F", "F", "", 2, 0, creatorAddr);
-        free.mintVaulted(_roots1(keccak256("free")));
+        free.mintVaultedAt(1, _roots1(keccak256("free")));
         assertEq(free.credited(creatorAddr), 0, "no credit");
         vm.prank(payer);
         vm.expectRevert(abi.encodeWithSelector(IHashVault721.WrongPayment.selector, 0, 1));
-        free.mintVaulted{value: 1}(_roots1(keccak256("free2")));
+        free.mintVaultedAt{value: 1}(2, _roots1(keccak256("free2")));
     }
 
     function test_CreatorWithdrawsByPull() public {
         vm.prank(payer);
-        col.mintVaulted{value: PRICE}(_roots1(keccak256("w")));
+        col.mintVaultedAt{value: PRICE}(1, _roots1(keccak256("w")));
         vm.expectEmit(true, true, true, true);
         emit IHashVault721.Withdrawn(creatorAddr, PRICE);
         vm.prank(creatorAddr);
@@ -178,7 +205,7 @@ contract HashVault721MintTest is CollectionBase {
 
     function test_RevertWithdrawByNonCreator() public {
         vm.prank(payer);
-        col.mintVaulted{value: PRICE}(_roots1(keccak256("w")));
+        col.mintVaultedAt{value: PRICE}(1, _roots1(keccak256("w")));
         vm.prank(payer);
         vm.expectRevert(IHashVault721.NothingToWithdraw.selector);
         col.withdraw();
@@ -189,7 +216,7 @@ contract HashVault721MintTest is CollectionBase {
         CreatorContract cc = new CreatorContract(true);
         HashVault721 c2 = new HashVault721("C", "C", "", 5, PRICE, address(cc));
         vm.prank(payer);
-        c2.mintVaulted{value: 2 * PRICE}(_twoRoots());
+        c2.mintVaultedAt{value: 2 * PRICE}(1, _twoRoots());
         assertEq(cc.pull(c2), 2 * PRICE, "pulled");
         assertEq(address(cc).balance, 2 * PRICE, "received");
     }
@@ -198,7 +225,7 @@ contract HashVault721MintTest is CollectionBase {
         CreatorContract cc = new CreatorContract(false);
         HashVault721 c2 = new HashVault721("C", "C", "", 5, PRICE, address(cc));
         vm.prank(payer);
-        c2.mintVaulted{value: 2 * PRICE}(_twoRoots());
+        c2.mintVaultedAt{value: 2 * PRICE}(1, _twoRoots());
         vm.expectRevert(IHashVault721.WithdrawFailed.selector);
         cc.pull(c2);
         assertEq(c2.credited(address(cc)), 2 * PRICE, "credit kept");
@@ -228,12 +255,13 @@ contract HashVault721MintTest is CollectionBase {
         for (uint256 i = 0; i < 12; ++i) {
             roots[i] = keccak256(abi.encode("uri", i));
         }
-        big.mintVaulted(roots);
+        big.mintVaultedAt(1, roots);
         assertEq(keccak256(bytes(big.tokenURI(10))), keccak256("https://x/10"), "10");
         assertEq(keccak256(bytes(big.tokenURI(12))), keccak256("https://x/12"), "12");
     }
 
-    /// @dev Fuzz: any set of distinct nonzero roots mints, each bound to its own token.
+    /// @dev Fuzz: any set of distinct nonzero roots mints, each bound to its own token; a root is
+    ///      refused again on its own token and accepted on another.
     function testFuzz_MintRoots(bytes32 a, bytes32 b, bytes32 c) public {
         vm.assume(a != 0 && b != 0 && c != 0 && a != b && b != c && a != c);
         bytes32[] memory roots = new bytes32[](3);
@@ -241,14 +269,16 @@ contract HashVault721MintTest is CollectionBase {
         roots[1] = b;
         roots[2] = c;
         vm.prank(payer);
-        col.mintVaulted{value: 3 * PRICE}(roots);
+        col.mintVaultedAt{value: 3 * PRICE}(1, roots);
         for (uint256 i = 0; i < 3; ++i) {
             assertEq(col.commitmentOf(i + 1), col.commitmentFor(i + 1, roots[i]), "commitment");
-            assertTrue(col.rootUsed(roots[i]), "used");
+            assertTrue(col.commitmentUsed(col.commitmentFor(i + 1, roots[i])), "used");
         }
+        assertFalse(col.commitmentUsed(col.commitmentFor(4, b)), "b unused on token 4");
         vm.prank(payer);
-        vm.expectRevert(abi.encodeWithSelector(IHashVault721.RootAlreadyUsed.selector, b));
-        col.mintVaulted{value: PRICE}(_roots1(b));
+        col.mintVaultedAt{value: PRICE}(4, _roots1(b));
+        assertEq(col.commitmentOf(4), col.commitmentFor(4, b), "b on token 4");
+        assertNotEq(col.commitmentOf(4), col.commitmentOf(2), "bound to the token");
     }
 
     function _twoRoots() internal pure returns (bytes32[] memory roots) {

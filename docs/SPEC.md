@@ -158,6 +158,23 @@ valid  iff commitment(block.chainid, address(this), tokenId, root') == commitmen
    bytes32[67] calldata sig` in that order after the action's own arguments.
 6. No owner, upgrade, pause, `delegatecall` or `selfdestruct`. ETH is paid only
    to `msg.sender` from a credited balance.
+7. **Mint names its first id.** `mintVaultedAt(uint256 firstTokenId,
+   bytes32[] roots)` (selector `0x42677b34`) is the only mint. It reverts with
+   `UnexpectedFirstToken(firstTokenId, totalSupply + 1)` unless
+   `firstTokenId == totalSupply + 1`, and otherwise installs `roots[k]` on token
+   `firstTokenId + k`. A root binds its token id through the context (section 4),
+   so a client derives roots for the ids it names; a mint that lands first makes
+   the call revert and charge nothing instead of installing roots at ids they
+   cannot sign for. The unguarded `mintVaulted(bytes32[])` does not exist.
+8. **A commitment is installed at most once.** Every install (mint,
+   `vaultTransfer`, `vault`) computes the commitment of section 7, which binds
+   the chain id, the collection, the token id and the root. It reverts with
+   `RootAlreadyUsed(root)` when that commitment was installed before in the
+   collection, and records it otherwise; `commitmentUsed(bytes32 commitment)`
+   reads the record. So no root is installed twice on one token (its current
+   root, or one it held before, is refused), while a root installed on one token
+   does not block another: there it has another commitment, and no signature
+   made for one token verifies on the other (sections 4, 7, 8).
 
 ## 12. Client key derivation (from one 32-byte seed `S`)
 
@@ -243,8 +260,15 @@ with a calldata signature: about 159,000 gas (cancun, optimizer 200 runs).
   enough chain values to forge; the journal (section 13) and the on-chain
   commitment rotation (section 11.2) both exist to prevent that.
 * A signature in the mempool reveals intermediate chain values; it is valid
-  only for its exact digest, which names the target, so a front-runner can
-  only submit the same action.
+  only for its exact digest, which names the token, its current commitment and
+  the target, so a front-runner can only submit the same action. It cannot make
+  that action fail by installing the pending `newRoot` first: by mint or by
+  `vault` it can install it only on another token, where it is another
+  commitment (rule 11.8) and controls nothing. Only a signature on the same
+  token could install `newRoot` there, and that is the pending action itself.
+  The holder therefore never has to sign a second time with one key to finish
+  a transfer. A front-runner can still delay an action by outbidding its gas,
+  and a pending mint can be raced; `mintVaultedAt` then reverts (rule 11.7).
 * The scheme protects the vault itself. Gas payment, the launchpad's
   ERC-721 surface after unvault and L2 bridges remain ECDSA-secured.
 * Strong-unforgeability is out of scope: a signature binds one digest.

@@ -8,8 +8,10 @@ import {HashVault721} from "../../src/HashVault721.sol";
 
 /// @notice Stateful handler for the adversarial invariant suite. It drives one HashVault721 through
 ///         honest mints, vault transfers, unvaults, re-vaults, wallet transfers and withdrawals, and in
-///         between tries attacks (signature replay, cross-token signatures, duplicate roots, wallet-only
-///         moves of vaulted tokens). Every attack that does not revert is counted in `breaches`.
+///         between tries attacks (signature replay, cross-token signatures, a root re-installed on its
+///         own token, a mint that names a stale first id, a squat of a pending transfer's newRoot on
+///         another token, wallet-only moves of vaulted tokens). Every attack that succeeds is counted in
+///         `breaches`.
 /// @dev Synthetic seeds only. Ghost state mirrors what the collection should hold.
 contract VaultHandler {
     Vm internal constant vm = Vm(0x7109709ECfa91a80626fF3989D68f67F5b1DD12D);
@@ -32,7 +34,11 @@ contract VaultHandler {
     mapping(uint256 => address) public ghostOwner;
     /// @dev Next unused key index per (token, seed).
     mapping(uint256 => mapping(uint256 => uint256)) internal _nextKey;
+    /// @dev A vaulted token whose root a squatter copied from another token's key: nobody can sign for it.
+    mapping(uint256 => bool) public frozen;
 
+    /// @dev Token of every root the collection accepted, in order.
+    uint256[] public installedTokenIds;
     /// @dev Every root the collection accepted, in order.
     bytes32[] public installedRoots;
     /// @dev Every commitment the collection stored, in order.
@@ -45,6 +51,8 @@ contract VaultHandler {
     /// @dev Attacks attempted (all must revert).
     uint256 public attacks;
     uint256 public honestCalls;
+    /// @dev Squats of a pending transfer's newRoot tried.
+    uint256 public squats;
 
     /// @dev The last signature that was accepted, kept for replay.
     struct Spent {
@@ -95,8 +103,21 @@ contract VaultHandler {
         ghostKeyIndex[tokenId] = k.keyIndex;
         ghostRoot[tokenId] = k.root;
         ghostOwner[tokenId] = address(0);
-        installedRoots.push(k.root);
-        installedCommitments.push(col.commitmentFor(tokenId, k.root));
+        _push(tokenId, k.root);
+    }
+
+    function _push(uint256 tokenId, bytes32 root) internal {
+        installedTokenIds.push(tokenId);
+        installedRoots.push(root);
+        installedCommitments.push(col.commitmentFor(tokenId, root));
+    }
+
+    /// @dev Records `tokenId` as vaulted under a root no handler key controls.
+    function _recordFrozen(uint256 tokenId, bytes32 root) internal {
+        frozen[tokenId] = true;
+        ghostRoot[tokenId] = root;
+        ghostOwner[tokenId] = address(0);
+        _push(tokenId, root);
     }
 
     function _vaultedToken(uint256 seed) internal view returns (uint256 id, bool ok) {
@@ -105,7 +126,7 @@ contract VaultHandler {
         uint256 start = seed % supply;
         for (uint256 k = 0; k < supply; ++k) {
             id = ((start + k) % supply) + 1;
-            if (ghostRoot[id] != bytes32(0)) return (id, true);
+            if (ghostRoot[id] != bytes32(0) && !frozen[id]) return (id, true);
         }
         return (0, false);
     }
@@ -149,7 +170,7 @@ contract VaultHandler {
             keys[k] = _allocKey(supply + 1 + k, s);
             roots[k] = keys[k].root;
         }
-        uint256 first = col.mintVaulted{value: PRICE * count}(roots);
+        uint256 first = col.mintVaultedAt{value: PRICE * count}(supply + 1, roots);
         for (uint256 k = 0; k < count; ++k) {
             _record(first + k, s, keys[k]);
         }
@@ -246,24 +267,87 @@ contract VaultHandler {
         _attack(success);
     }
 
-    /// @dev Mints, or re-vaults a released token, under a root that was already installed.
-    function attackDuplicateRoot(uint256 pick, bool viaVault) external {
+    /// @dev An earlier root of `tokenId`, searched from `pick`; ok is false when it never had one.
+    function _earlierRoot(uint256 tokenId, uint256 pick) internal view returns (bytes32 r, bool ok) {
         uint256 n = installedRoots.length;
-        if (n == 0) return;
-        bytes32 r = installedRoots[pick % n];
+        for (uint256 k = 0; k < n; ++k) {
+            uint256 i = (pick + k) % n;
+            if (installedTokenIds[i] == tokenId) return (installedRoots[i], true);
+        }
+        return (bytes32(0), false);
+    }
+
+    /// @dev Re-installs on a token a root that token held before: by re-vaulting a released token, or
+    ///      by a validly signed vault transfer of a vaulted one (its current root or a retired one).
+    function attackReinstallRoot(uint256 pick, bool viaVault) external {
         bool success;
         if (viaVault) {
             (uint256 id, bool ok) = _releasedToken(pick);
             if (!ok) return;
+            (bytes32 r, bool has) = _earlierRoot(id, pick);
+            if (!has) return;
             vm.prank(ghostOwner[id]);
             (success,) = address(col).call(abi.encodeCall(col.vault, (id, r)));
         } else {
-            if (col.totalSupply() >= MAX) return;
-            bytes32[] memory roots = new bytes32[](1);
-            roots[0] = r;
-            (success,) = address(col).call{value: PRICE}(abi.encodeCall(col.mintVaulted, (roots)));
+            (uint256 id, bool ok) = _vaultedToken(pick);
+            if (!ok) return;
+            (bytes32 r, bool has) = _earlierRoot(id, pick);
+            if (!has) return;
+            WotsSigner.Key memory from = _currentKey(id);
+            (bytes32 rand, bytes32[67] memory sig) = _sign(from, id, WotsLib.ACTION_TRANSFER, r);
+            (success,) = address(col).call(abi.encodeCall(col.vaultTransfer, (id, r, rand, from.pkSeed, sig)));
         }
         _attack(success);
+    }
+
+    /// @dev F-1: a mint that names a first id other than `totalSupply + 1` (a raced or stale one).
+    function attackShiftedMint(uint256 offset) external {
+        uint256 supply = col.totalSupply();
+        if (supply >= MAX) return;
+        uint256 first = offset % 2 == 0 ? supply : supply + 2 + (offset % 3);
+        bytes32[] memory roots = new bytes32[](1);
+        roots[0] = keccak256(abi.encode("shifted", attacks));
+        (bool success,) = address(col).call{value: PRICE}(abi.encodeCall(col.mintVaultedAt, (first, roots)));
+        _attack(success);
+    }
+
+    /// @dev F-2: a watcher of a pending vault transfer installs its newRoot on another token first, by a
+    ///      mint of the next token or by re-vaulting a released token it owns. The transfer must still
+    ///      land; a squat that makes it revert counts as a breach.
+    function squatThenTransfer(uint256 pick, uint256 toSeed, uint256 squatPick, bool viaMint) external {
+        (uint256 id, bool ok) = _vaultedToken(pick);
+        if (!ok) return;
+        uint256 rid;
+        if (viaMint) {
+            if (col.totalSupply() >= MAX) return;
+        } else {
+            (rid, ok) = _releasedToken(squatPick);
+            if (!ok) return;
+        }
+        toSeed = toSeed % ACTORS;
+        WotsSigner.Key memory from = _currentKey(id);
+        WotsSigner.Key memory to = _allocKey(id, toSeed);
+        (bytes32 rand, bytes32[67] memory sig) = _sign(from, id, WotsLib.ACTION_TRANSFER, to.root);
+
+        if (viaMint) {
+            rid = col.totalSupply() + 1;
+            bytes32[] memory roots = new bytes32[](1);
+            roots[0] = to.root;
+            col.mintVaultedAt{value: PRICE}(rid, roots);
+            ghostMinted += PRICE;
+        } else {
+            vm.prank(ghostOwner[rid]);
+            col.vault(rid, to.root);
+        }
+        _recordFrozen(rid, to.root);
+
+        (bool success,) = address(col).call(abi.encodeCall(col.vaultTransfer, (id, to.root, rand, from.pkSeed, sig)));
+        _attack(!success);
+        if (success) {
+            _last = Spent(id, WotsLib.ACTION_TRANSFER, to.root, rand, from.pkSeed, sig, true);
+            _record(id, toSeed, to);
+        }
+        ++squats;
     }
 
     /// @dev Wallet-only moves of a vaulted token, by a stranger, the minter and the collection itself.

@@ -71,7 +71,7 @@ contract HashVaultLaunchpadFlowTest is LaunchpadBase {
         assertEq(b.ownerOf(1), address(b), "B holds its own token");
     }
 
-    /// @dev Supply, proceeds and used roots are per collection.
+    /// @dev Supply, proceeds and used commitments are per collection.
     function test_StateIsPerCollection() public {
         HashVault721 a = _create("A", "A", creatorA);
         HashVault721 b = _create("B", "B", creatorB);
@@ -79,8 +79,9 @@ contract HashVaultLaunchpadFlowTest is LaunchpadBase {
         _mint(a, root);
         assertEq(a.totalSupply(), 1, "A supply");
         assertEq(b.totalSupply(), 0, "B supply");
-        assertTrue(a.rootUsed(root), "used in A");
-        assertFalse(b.rootUsed(root), "not used in B");
+        assertTrue(a.commitmentUsed(a.commitmentFor(1, root)), "used in A");
+        assertFalse(b.commitmentUsed(b.commitmentFor(1, root)), "not used in B");
+        assertFalse(a.commitmentUsed(b.commitmentFor(1, root)), "B's commitment differs");
         assertEq(a.credited(creatorA), PRICE, "A proceeds");
         assertEq(b.credited(creatorA), 0, "none in B");
         assertEq(b.credited(creatorB), 0, "B creator earned nothing");

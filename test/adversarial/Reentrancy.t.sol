@@ -6,7 +6,7 @@ import {WotsSigner} from "../helpers/WotsSigner.sol";
 import {HashVault721} from "../../src/HashVault721.sol";
 import {IERC721Receiver} from "../../src/interfaces/IHashVault721.sol";
 
-/// @dev A creator that re-enters `withdraw` (and `mintVaulted`) from its receive hook.
+/// @dev A creator that re-enters `withdraw` (and `mintVaultedAt`) from its receive hook.
 contract ReentrantCreator {
     HashVault721 public col;
     uint256 public depth;
@@ -31,7 +31,7 @@ contract ReentrantCreator {
         } catch {}
         bytes32[] memory roots = new bytes32[](1);
         roots[0] = keccak256("reentrant mint root");
-        try col.mintVaulted{value: col.mintPrice()}(roots) {
+        try col.mintVaultedAt{value: col.mintPrice()}(col.totalSupply() + 1, roots) {
             reentryMintSucceeded = true;
         } catch {}
     }

@@ -7,13 +7,13 @@ import {WotsLib} from "../../src/lib/WotsLib.sol";
 import {HashVault721} from "../../src/HashVault721.sol";
 import {IHashVault721} from "../../src/interfaces/IHashVault721.sol";
 
-/// @notice Regression tests for fixed findings and pins of open ones (docs/REVIEW.md, section 3).
+/// @notice Regression tests for closed findings and pins of open ones (docs/REVIEW.md, section 3).
 ///         A test named `test_OPEN_*` pins present behaviour that the review reports as an open finding:
 ///         if it starts failing, the behaviour changed and docs/REVIEW.md must be updated.
 contract FindingsTest is CollectionBase {
     address internal mallory = address(0xBAD);
 
-    // ------------------------------------------------------------------ F-1 mint race (High)
+    // ------------------------------------------------------------------ F-1 mint race (High, closed)
 
     /// F-1 regression: `mintVaultedAt` refuses to mint when another mint got in first, so roots derived
     /// for ids 1..2 are never installed at ids 2..3.
@@ -26,11 +26,12 @@ contract FindingsTest is CollectionBase {
         // Mallory (or any concurrent buyer) mints first.
         vm.deal(mallory, 1 ether);
         vm.prank(mallory);
-        col.mintVaulted{value: PRICE}(_roots1(keccak256("mallory")));
+        col.mintVaultedAt{value: PRICE}(1, _roots1(keccak256("mallory")));
         vm.expectRevert(abi.encodeWithSelector(IHashVault721.UnexpectedFirstToken.selector, 1, 2));
         vm.prank(payer);
         col.mintVaultedAt{value: 2 * PRICE}(1, roots);
-        assertFalse(col.rootUsed(a1.root), "root not burnt");
+        assertFalse(col.commitmentUsed(col.commitmentFor(2, a1.root)), "root not installed at id 2");
+        assertEq(col.totalSupply(), 1, "nothing minted");
         assertEq(col.credited(creatorAddr), PRICE, "nothing charged");
 
         // Re-derived for the real ids, the guarded mint succeeds and the tokens can sign.
@@ -44,7 +45,7 @@ contract FindingsTest is CollectionBase {
         assertEq(col.ownerOf(3), alice, "token 3 movable");
     }
 
-    function test_F1_regression_mintVaultedAtMatchesMintVaulted() public {
+    function test_F1_regression_mintVaultedAtFirstIdGuard() public {
         WotsSigner.Key memory a1 = _key(col, ALICE_SEED, 1, 0);
         vm.prank(payer);
         assertEq(col.mintVaultedAt{value: PRICE}(1, _roots1(a1.root)), 1, "id");
@@ -58,51 +59,131 @@ contract FindingsTest is CollectionBase {
         col.mintVaultedAt{value: PRICE}(3, _roots1(keccak256("x")));
     }
 
-    /// F-1 residual (open): the unguarded `mintVaulted`, kept for ABI compatibility, still installs a
-    /// root derived for id 1 at id 2 when another mint lands first. The token is paid for and frozen.
-    function test_OPEN_F1_unguardedMintVaultedFreezesShiftedRoot() public {
+    /// F-1 regression (replaces the open pin of the unguarded mint): the unguarded
+    /// `mintVaulted(bytes32[])` is removed, so a mint raced by another mint reverts with
+    /// `UnexpectedFirstToken` instead of installing a root derived for id 1 at id 2.
+    function test_F1_regression_racedMintRevertsNoUnguardedMint() public {
         WotsSigner.Key memory a1 = _key(col, ALICE_SEED, 1, 0);
         vm.deal(mallory, 1 ether);
         vm.prank(mallory);
-        col.mintVaulted{value: PRICE}(_roots1(keccak256("mallory")));
+        col.mintVaultedAt{value: PRICE}(1, _roots1(keccak256("mallory")));
+        vm.expectRevert(abi.encodeWithSelector(IHashVault721.UnexpectedFirstToken.selector, 1, 2));
         vm.prank(payer);
-        uint256 id = col.mintVaulted{value: PRICE}(_roots1(a1.root));
-        assertEq(id, 2, "landed at id 2");
-        // The honest key (context of id 1) cannot move token 2, whatever it signs.
-        WotsSigner.Message memory m = WotsSigner.Message(
-            block.chainid, address(col), WotsLib.ACTION_UNVAULT, 2, col.commitmentOf(2), _addr(alice)
-        );
-        (bytes32 rand, bytes32[67] memory sig) = _signMsg(a1, m);
-        vm.expectRevert(abi.encodeWithSelector(IHashVault721.InvalidSignature.selector, 2));
-        col.unvault(2, alice, rand, a1.pkSeed, sig);
-        assertEq(col.ownerOf(2), address(col), "frozen in the vault");
+        col.mintVaultedAt{value: PRICE}(1, _roots1(a1.root));
+        // The old entry point is gone: no function, no fallback, nothing charged.
+        vm.prank(payer);
+        (bool ok,) =
+            address(col).call{value: PRICE}(abi.encodeWithSignature("mintVaulted(bytes32[])", _roots1(a1.root)));
+        assertFalse(ok, "unguarded mintVaulted removed");
+        assertEq(col.totalSupply(), 1, "only mallory's token");
+        assertEq(col.credited(creatorAddr), PRICE, "payer charged nothing");
+        assertFalse(col.commitmentUsed(col.commitmentFor(2, a1.root)), "no frozen token");
     }
 
-    // ------------------------------------------------------------------ F-2 root squatting (Medium)
+    // ------------------------------------------------------------------ F-2 root squatting (Medium, closed)
 
-    /// F-2 (open): a front-runner who sees a pending vaultTransfer installs its newRoot first (here by a
-    /// paid mint; for free by re-vaulting a released token it owns). The victim's transaction reverts,
-    /// its one-time signature is public, and the only way on is a second signature from the same key.
-    function test_OPEN_F2_rootSquatBlocksVaultTransfer() public {
+    /// F-2 regression (replaces the open pin of the root squat): a watcher of a pending
+    /// vaultTransfer installs its newRoot first by re-vaulting a released token it owns (no mint price).
+    /// The rule is per commitment, so the holder's transfer still lands with its one signature.
+    function test_F2_regression_squatByVaultDoesNotBlockVaultTransfer() public {
         (uint256 id, WotsSigner.Key memory ka) = _mintFresh(ALICE_SEED);
         WotsSigner.Key memory kb = _key(col, BOB_SEED, id, 0);
         (bytes32 rand, bytes32[67] memory sig) = _sign(col, ka, id, WotsLib.ACTION_TRANSFER, kb.root);
 
-        // Mallory squats kb.root from a released token of her own (no mint price paid).
         (uint256 mid, WotsSigner.Key memory km) = _mintFresh(CAROL_SEED);
         _unvault(mid, km, mallory);
         vm.prank(mallory);
         col.vault(mid, kb.root);
+        assertEq(col.commitmentOf(mid), col.commitmentFor(mid, kb.root), "squatted on mallory's token");
 
-        vm.expectRevert(abi.encodeWithSelector(IHashVault721.RootAlreadyUsed.selector, kb.root));
         col.vaultTransfer(id, kb.root, rand, ka.pkSeed, sig);
-        assertEq(col.commitmentOf(id), col.commitmentFor(id, ka.root), "victim stuck on the spent key");
+        assertEq(col.commitmentOf(id), col.commitmentFor(id, kb.root), "transfer landed");
+        // Bob's key moves the token it was derived for, and the squatted token stays Mallory's problem.
+        _unvault(id, kb, bob);
+        assertEq(col.ownerOf(id), bob, "bob released it");
+        _assertKeyCannotMove(kb, mid);
+    }
 
-        // The contract accepts a second signature from the same key (to a fresh root): the client's
-        // journal refuses to make one, and making one leaks chain values (docs/SPEC.md section 15).
-        WotsSigner.Key memory kb1 = _key(col, BOB_SEED, id, 1);
-        _transfer(id, ka, kb1.root);
-        assertEq(col.commitmentOf(id), col.commitmentFor(id, kb1.root), "second signature accepted");
+    /// F-2 regression: the same squat by a paid mint of the next token under the pending newRoot.
+    function test_F2_regression_squatByMintDoesNotBlockVaultTransfer() public {
+        (uint256 id, WotsSigner.Key memory ka) = _mintFresh(ALICE_SEED);
+        WotsSigner.Key memory kb = _key(col, BOB_SEED, id, 0);
+        (bytes32 rand, bytes32[67] memory sig) = _sign(col, ka, id, WotsLib.ACTION_TRANSFER, kb.root);
+
+        vm.deal(mallory, 1 ether);
+        uint256 next = col.totalSupply() + 1;
+        vm.prank(mallory);
+        uint256 mid = col.mintVaultedAt{value: PRICE}(next, _roots1(kb.root));
+
+        col.vaultTransfer(id, kb.root, rand, ka.pkSeed, sig);
+        assertEq(col.commitmentOf(id), col.commitmentFor(id, kb.root), "transfer landed");
+        _transfer(id, kb, keccak256("bob rotates on"));
+        _assertKeyCannotMove(kb, mid);
+    }
+
+    /// F-2 regression: what the per-commitment rule still refuses on one token: its current root, a
+    /// root it held before, and the replay of a spent signature after rotation.
+    function test_F2_regression_sameTokenRulesKept() public {
+        (uint256 id, WotsSigner.Key memory k0) = _mintFresh(ALICE_SEED);
+        WotsSigner.Key memory k1 = _key(col, ALICE_SEED, id, 1);
+        (bytes32 rand, bytes32[67] memory sig) = _sign(col, k0, id, WotsLib.ACTION_TRANSFER, k0.root);
+        vm.expectRevert(abi.encodeWithSelector(IHashVault721.RootAlreadyUsed.selector, k0.root));
+        col.vaultTransfer(id, k0.root, rand, k0.pkSeed, sig);
+
+        (rand, sig) = _sign(col, k0, id, WotsLib.ACTION_TRANSFER, k1.root);
+        col.vaultTransfer(id, k1.root, rand, k0.pkSeed, sig);
+        vm.expectRevert(abi.encodeWithSelector(IHashVault721.InvalidSignature.selector, id));
+        col.vaultTransfer(id, k1.root, rand, k0.pkSeed, sig);
+
+        (bytes32 rand1, bytes32[67] memory sig1) = _sign(col, k1, id, WotsLib.ACTION_TRANSFER, k0.root);
+        vm.expectRevert(abi.encodeWithSelector(IHashVault721.RootAlreadyUsed.selector, k0.root));
+        col.vaultTransfer(id, k0.root, rand1, k1.pkSeed, sig1);
+
+        _unvault(id, k1, alice);
+        vm.expectRevert(abi.encodeWithSelector(IHashVault721.RootAlreadyUsed.selector, k1.root));
+        vm.prank(alice);
+        col.vault(id, k1.root);
+        vm.expectRevert(abi.encodeWithSelector(IHashVault721.RootAlreadyUsed.selector, k0.root));
+        vm.prank(alice);
+        col.vault(id, k0.root);
+    }
+
+    /// F-2 regression: a signature never verifies on a second token that carries the same root. Both the
+    /// signature made for token 1 and one made over token 2's own digest fail there, because the context
+    /// and the commitment bind the token id.
+    function test_F2_regression_signatureNeverVerifiesOnSecondTokenWithSameRoot() public {
+        (uint256 id, WotsSigner.Key memory ka) = _mintFresh(ALICE_SEED);
+        vm.deal(mallory, 1 ether);
+        vm.prank(mallory);
+        uint256 id2 = col.mintVaultedAt{value: PRICE}(id + 1, _roots1(ka.root));
+        bytes32 newRoot = keccak256("to");
+
+        (bytes32 rand, bytes32[67] memory sig) = _sign(col, ka, id, WotsLib.ACTION_TRANSFER, newRoot);
+        vm.expectRevert(abi.encodeWithSelector(IHashVault721.InvalidSignature.selector, id2));
+        col.vaultTransfer(id2, newRoot, rand, ka.pkSeed, sig);
+        (rand, sig) = _sign(col, ka, id2, WotsLib.ACTION_TRANSFER, newRoot);
+        vm.expectRevert(abi.encodeWithSelector(IHashVault721.InvalidSignature.selector, id2));
+        col.vaultTransfer(id2, newRoot, rand, ka.pkSeed, sig);
+        (rand, sig) = _sign(col, ka, id2, WotsLib.ACTION_UNVAULT, _addr(mallory));
+        vm.expectRevert(abi.encodeWithSelector(IHashVault721.InvalidSignature.selector, id2));
+        col.unvault(id2, mallory, rand, ka.pkSeed, sig);
+        assertEq(col.commitmentOf(id2), col.commitmentFor(id2, ka.root), "token 2 unchanged");
+
+        // The key still moves the token it was derived for.
+        _transfer(id, ka, newRoot);
+        assertEq(col.commitmentOf(id), col.commitmentFor(id, newRoot), "token 1 moved");
+    }
+
+    /// @dev `k` (derived for another token) signs every action on `tokenId`; each is refused.
+    function _assertKeyCannotMove(WotsSigner.Key memory k, uint256 tokenId) internal {
+        bytes32 c = col.commitmentOf(tokenId);
+        (bytes32 rand, bytes32[67] memory sig) = _sign(col, k, tokenId, WotsLib.ACTION_UNVAULT, _addr(mallory));
+        vm.expectRevert(abi.encodeWithSelector(IHashVault721.InvalidSignature.selector, tokenId));
+        col.unvault(tokenId, mallory, rand, k.pkSeed, sig);
+        (rand, sig) = _sign(col, k, tokenId, WotsLib.ACTION_TRANSFER, keccak256("away"));
+        vm.expectRevert(abi.encodeWithSelector(IHashVault721.InvalidSignature.selector, tokenId));
+        col.vaultTransfer(tokenId, keccak256("away"), rand, k.pkSeed, sig);
+        assertEq(col.commitmentOf(tokenId), c, "unchanged");
     }
 
     // ------------------------------------------------------------------ F-3 chain-id change (Info)

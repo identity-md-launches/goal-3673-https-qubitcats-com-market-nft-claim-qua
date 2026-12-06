@@ -64,7 +64,7 @@ interface IHashVault721 {
 
     /// @notice A constructor argument is invalid (zero creator or zero maxSupply).
     error InvalidConfig();
-    /// @notice `mintVaulted` was called with no roots.
+    /// @notice `mintVaultedAt` was called with no roots.
     error EmptyMint();
     /// @notice `msg.value` is not exactly `mintPrice * roots.length`.
     error WrongPayment(uint256 expected, uint256 paid);
@@ -74,7 +74,7 @@ interface IHashVault721 {
     error UnexpectedFirstToken(uint256 expected, uint256 next);
     /// @notice A root of zero was given.
     error ZeroRoot();
-    /// @notice `root` was installed before in this collection.
+    /// @notice `root` was installed before on this token: its commitment for this token is used.
     error RootAlreadyUsed(bytes32 root);
     /// @notice `tokenId` was never minted.
     error NonexistentToken(uint256 tokenId);
@@ -111,10 +111,10 @@ interface IHashVault721 {
 
     // ------------------------------------------------------------------ mint and proceeds
 
-    /// @notice Mints one token per root straight into the vault for exactly `mintPrice` each.
-    /// @return firstTokenId The id of the first token minted; ids are consecutive from 1.
-    function mintVaulted(bytes32[] calldata roots) external payable returns (uint256 firstTokenId);
-    /// @notice As `mintVaulted`, but reverts unless the first token minted is `firstTokenId`.
+    /// @notice Mints one token per root straight into the vault for exactly `mintPrice` each, from id
+    ///         `firstTokenId`; reverts with `UnexpectedFirstToken` unless `firstTokenId == totalSupply + 1`.
+    ///         `roots[k]` is installed on token `firstTokenId + k`. This is the only mint.
+    /// @return mintedFirstTokenId Equal to `firstTokenId`; ids are consecutive from 1.
     /// @dev A root binds its tokenId through the context (docs/SPEC.md section 4); a root derived for
     ///      id N and installed at id N+1 can never sign. Pass the id the roots were derived for, so a
     ///      concurrent or front-running mint makes this call revert instead of freezing the tokens.
@@ -143,8 +143,10 @@ interface IHashVault721 {
     function commitmentOf(uint256 tokenId) external view returns (bytes32);
     /// @notice True iff `tokenId` exists and is vaulted.
     function isVaulted(uint256 tokenId) external view returns (bool);
-    /// @notice True iff `root` was ever installed in this collection.
-    function rootUsed(bytes32 root) external view returns (bool);
+    /// @notice True iff `commitment` was ever installed in this collection. A commitment binds the chain,
+    ///         the collection, the token id and the root (`commitmentFor`), so
+    ///         `commitmentUsed(commitmentFor(id, root))` is true iff `root` was ever installed on token `id`.
+    function commitmentUsed(bytes32 commitment) external view returns (bool);
     /// @notice The WOTS context of `tokenId` on this chain (docs/SPEC.md section 4).
     function contextOf(uint256 tokenId) external view returns (bytes32);
     /// @notice The commitment `root` would have for `tokenId` on this chain (docs/SPEC.md section 7).

@@ -110,51 +110,59 @@ contract WalletAttacksTest is CollectionBase {
         vm.expectRevert(abi.encodeWithSelector(IHashVault721.NotAuthorized.selector, mallory, id));
         vm.prank(mallory);
         col.vault(id, r);
-        assertFalse(col.rootUsed(r), "squat root unused");
+        assertFalse(col.commitmentUsed(col.commitmentFor(id, r)), "squat root unused");
     }
 
-    /// A mint, or a re-vault, to a root that is already installed is refused.
-    function test_wallet_mintToExistingRoot() public {
+    /// A re-vault to a root its own token held before is refused. The vaulted token's root installed on
+    /// other tokens, by a mint (also twice in one batch) or by a re-vault, is accepted there and gives
+    /// nobody control of the vaulted token.
+    function test_wallet_existingRootOnSameAndOtherTokens() public {
         vm.deal(mallory, 1 ether);
-        vm.expectRevert(abi.encodeWithSelector(IHashVault721.RootAlreadyUsed.selector, ka.root));
-        vm.prank(mallory);
-        col.mintVaulted{value: PRICE}(_roots1(ka.root));
-
         bytes32[] memory twice = new bytes32[](2);
-        twice[0] = keccak256("r");
-        twice[1] = twice[0];
-        vm.expectRevert(abi.encodeWithSelector(IHashVault721.RootAlreadyUsed.selector, twice[0]));
+        twice[0] = ka.root;
+        twice[1] = ka.root;
         vm.prank(mallory);
-        col.mintVaulted{value: 2 * PRICE}(twice);
+        col.mintVaultedAt{value: 2 * PRICE}(2, twice);
+        assertEq(col.commitmentOf(2), col.commitmentFor(2, ka.root), "bound to token 2");
+        assertEq(col.commitmentOf(3), col.commitmentFor(3, ka.root), "bound to token 3");
 
         (uint256 id2, WotsSigner.Key memory k2) = _mintFresh(BOB_SEED);
         _unvault(id2, k2, bob);
-        vm.expectRevert(abi.encodeWithSelector(IHashVault721.RootAlreadyUsed.selector, ka.root));
+        vm.expectRevert(abi.encodeWithSelector(IHashVault721.RootAlreadyUsed.selector, k2.root));
+        vm.prank(bob);
+        col.vault(id2, k2.root);
         vm.prank(bob);
         col.vault(id2, ka.root);
+        assertEq(col.commitmentOf(id2), col.commitmentFor(id2, ka.root), "bound to its token");
         _assertStillVaulted();
+        _unvault(id, ka, alice);
+        assertEq(col.ownerOf(id), alice, "the key still moves its own token");
     }
 
     /// Payment and supply edges an attacker can reach.
     function test_wallet_mintEdges() public {
         vm.deal(mallory, 100 ether);
+        uint256 next = col.totalSupply() + 1;
         bytes32[] memory none = new bytes32[](0);
         vm.expectRevert(IHashVault721.EmptyMint.selector);
         vm.prank(mallory);
-        col.mintVaulted(none);
+        col.mintVaultedAt(next, none);
         vm.expectRevert(abi.encodeWithSelector(IHashVault721.WrongPayment.selector, PRICE, PRICE + 1));
         vm.prank(mallory);
-        col.mintVaulted{value: PRICE + 1}(_roots1(keccak256("a")));
+        col.mintVaultedAt{value: PRICE + 1}(next, _roots1(keccak256("a")));
         bytes32[] memory many = new bytes32[](MAX);
         for (uint256 k = 0; k < MAX; ++k) {
             many[k] = keccak256(abi.encode("many", k));
         }
         vm.expectRevert(abi.encodeWithSelector(IHashVault721.ExceedsMaxSupply.selector, MAX, MAX - 1));
         vm.prank(mallory);
-        col.mintVaulted{value: PRICE * MAX}(many);
+        col.mintVaultedAt{value: PRICE * MAX}(next, many);
         vm.expectRevert(IHashVault721.ZeroRoot.selector);
         vm.prank(mallory);
-        col.mintVaulted{value: PRICE}(_roots1(bytes32(0)));
+        col.mintVaultedAt{value: PRICE}(next, _roots1(bytes32(0)));
+        vm.expectRevert(abi.encodeWithSelector(IHashVault721.UnexpectedFirstToken.selector, next - 1, next));
+        vm.prank(mallory);
+        col.mintVaultedAt{value: PRICE}(next - 1, _roots1(keccak256("b")));
     }
 
     /// Unvault to the zero address or to the collection itself is refused before the signature is checked.

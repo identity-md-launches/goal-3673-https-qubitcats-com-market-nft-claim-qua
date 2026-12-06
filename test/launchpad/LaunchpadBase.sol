@@ -52,8 +52,9 @@ abstract contract LaunchpadBase is Test {
     function _mint(HashVault721 c, bytes32 root) internal returns (uint256 id) {
         uint256 price = c.mintPrice();
         vm.deal(payer, price);
+        uint256 next = c.totalSupply() + 1;
         vm.prank(payer);
-        id = c.mintVaulted{value: price}(_roots1(root));
+        id = c.mintVaultedAt{value: price}(next, _roots1(root));
     }
 
     /// @dev Signs `action`/`target` for `tokenId` of `c` under its current commitment.
