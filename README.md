@@ -15,14 +15,14 @@ and nothing else.
 | path | what |
 |------|------|
 | `src/HashVaultLaunchpad.sol` | factory: `createCollection(...)` deploys a `HashVault721`; no owner, no authority over collections |
-| `src/HashVault721.sol` | ERC-721 collection with the vault (`mintVaulted`, `mintVaultedAt`, `vaultTransfer`, `unvault`, `vault`, `withdraw`) |
+| `src/HashVault721.sol` | ERC-721 collection with the vault (`mintVaultedAt`, `vaultTransfer`, `unvault`, `vault`, `withdraw`) |
 | `src/lib/WotsLib.sol` | WOTS verification in Keccak-256 |
 | `docs/SPEC.md` | the normative byte layouts (never changed by documentation) |
 | `docs/REVIEW.md` | adversarial review and findings F-1 to F-6 |
 | `docs/SECURITY.md`, `docs/AUDIT.md` | security model; how the design answers the QubitCats audit |
 | `docs/abi/` | ABIs of both contracts (`forge inspect <Contract> abi --json`) |
 | `client/` | dependency-free ES-module client and the `hashvault` command-line tool (see `client/README.md`) |
-| `web/` | static page |
+| `web/` | static page (builds the same calls as the client; tests in `web/test/`) |
 
 ## Build and test (offline)
 
@@ -33,7 +33,7 @@ installed and nothing touches the network.
 forge build --sizes
 forge test
 forge fmt --check
-node --test client/test/*.test.mjs client/cli-test/*.test.mjs
+node --test client/test/*.test.mjs client/cli-test/*.test.mjs web/test/*.test.mjs
 node client/scripts/gen-vectors.mjs --check
 ```
 
@@ -73,16 +73,30 @@ $H export --vault alice.json --out alice.backup.json
 Read a token's current commitment with
 `cast call <collection> "commitmentOf(uint256)(bytes32)" <id>`.
 
-**Mint race.** A root is bound to its token id. Prefer `mintVaultedAt(firstTokenId, roots)`, which
-reverts if other mints shifted the ids; the unguarded `mintVaulted(bytes32[])` would mint tokens no
-key can sign for (docs/REVIEW.md F-1). The bundled `mint` command prints `mintVaulted`; encode
-`mintVaultedAt` yourself with the same roots until the client is updated.
+**Mint race.** A root is bound to its token id, so the only mint is
+`mintVaultedAt(uint256 firstTokenId, bytes32[] roots)` (selector `0x42677b34`). It installs
+`roots[k]` on token `firstTokenId + k`, and when another mint landed first it reverts with
+`UnexpectedFirstToken(firstTokenId, totalSupply + 1)` and charges nothing. Re-derive roots for the
+new ids and mint again. The `mint` command and the web page send only `mintVaultedAt`; the unguarded
+`mintVaulted(bytes32[])` no longer exists (docs/REVIEW.md F-1, closed).
+
+**Roots are unique per commitment.** The collection records every commitment it installs
+(`commitmentUsed(bytes32 commitment)`). A commitment binds the chain id, the collection, the token id
+and the root, so a root is never installed twice on one token, but a copy of your pending `newRoot`
+installed on another token does not block your `vaultTransfer` (docs/REVIEW.md F-2, closed). To ask
+whether root `r` was ever installed on token `id`, call `commitmentUsed(commitmentFor(id, r))`.
+
+**Sign once per key.** The client journal refuses a second signature under a spent key. Two
+signatures under one key can make a forgery cheap; `docs/SECURITY.md` gives the measured cost.
 
 ## Status
 
 * Source only. Nothing is deployed and no address is claimed anywhere in this repository.
 * Experimental. Security is heuristic (see `docs/SECURITY.md`), not a proved level.
 * Not independently audited. `docs/REVIEW.md` is an in-repository review; Slither was not run there.
+* Findings: F-1 (unguarded mint) and F-2 (collection-wide root uniqueness) are closed in the contract,
+  as far as `docs/REVIEW.md` and the tests show. F-3 to F-6 stay open, all informational and accepted
+  (see `docs/SECURITY.md`).
 
 ## License
 
